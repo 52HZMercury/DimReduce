@@ -1,0 +1,378 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <title>3D Hilbert 序列化与 SSM 模型可视化</title>
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden;
+            background-color: #0b0c10;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            color: #ffffff;
+        }
+        #canvas-container {
+            width: 100vw;
+            height: 100vh;
+            position: absolute;
+            top: 0;
+            left: 0;
+            z-index: 1;
+        }
+        #ui-container {
+            position: absolute;
+            bottom: 30px;
+            left: 50%;
+            transform: translateX(-50%);
+            z-index: 10;
+            text-align: center;
+            background: rgba(31, 40, 51, 0.8);
+            padding: 20px 40px;
+            border-radius: 12px;
+            border: 1px solid #66fcf1;
+            box-shadow: 0 4px 15px rgba(102, 252, 241, 0.2);
+        }
+        h1 { margin: 0 0 10px 0; font-size: 20px; color: #66fcf1; }
+        p { margin: 0 0 20px 0; font-size: 14px; color: #c5c6c7; }
+        .btn {
+            background-color: #45a29e;
+            color: white;
+            border: none;
+            padding: 10px 24px;
+            font-size: 16px;
+            cursor: pointer;
+            border-radius: 6px;
+            transition: background 0.3s;
+            margin: 0 10px;
+        }
+        .btn:hover { background-color: #66fcf1; color: #0b0c10; font-weight: bold; }
+
+        #ssm-label {
+            position: absolute;
+            color: #ffeb3b;
+            font-weight: bold;
+            font-size: 18px;
+            background: rgba(0,0,0,0.6);
+            padding: 5px 10px;
+            border-radius: 5px;
+            border: 1px solid #ffeb3b;
+            pointer-events: none;
+            z-index: 5;
+            display: none;
+        }
+    </style>
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+                "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+            }
+        }
+    </script>
+</head>
+<body>
+    <div id="canvas-container"></div>
+
+    <div id="ssm-label">SSM 模型 (选择性扫描)</div>
+
+    <div id="ui-container">
+        <h1>3D Hilbert 序列化 -> SSM 建模</h1>
+        <p>将 3D 空间结构保留局部性展平为 1D 直线序列，并送入模型。</p>
+        <button class="btn" id="playBtn">播放动画</button>
+        <button class="btn" id="resetBtn">重置</button>
+    </div>
+
+    <script type="module">
+        // 注意：所有的 import 必须放置在最顶部
+        import * as THREE from 'three';
+        import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+        import { Line2 } from 'three/addons/lines/Line2.js';
+        import { LineGeometry } from 'three/addons/lines/LineGeometry.js';
+        import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
+
+        // ==========================================
+        // 1. Python 逻辑移植：1D 到 3D Hilbert 映射
+        // ==========================================
+        function get_1d_to_3d_mapping(iterations) {
+            function hilbert3d(center, size, it, v0=0, v1=1, v2=2, v3=3, v4=4, v5=5, v6=6, v7=7) {
+                const half = size / 2.0;
+                const [x, y, z] = center;
+                const vec_s = [
+                    [x - half, y + half, z - half],
+                    [x - half, y + half, z + half],
+                    [x - half, y - half, z + half],
+                    [x - half, y - half, z - half],
+                    [x + half, y - half, z - half],
+                    [x + half, y - half, z + half],
+                    [x + half, y + half, z + half],
+                    [x + half, y + half, z - half]
+                ];
+                const vec = [vec_s[v0], vec_s[v1], vec_s[v2], vec_s[v3], vec_s[v4], vec_s[v5], vec_s[v6], vec_s[v7]];
+
+                it -= 1;
+                if (it >= 0) {
+                    let tmp = [];
+                    tmp.push(...hilbert3d(vec[0], half, it, v0, v3, v4, v7, v6, v5, v2, v1));
+                    tmp.push(...hilbert3d(vec[1], half, it, v0, v7, v6, v1, v2, v5, v4, v3));
+                    tmp.push(...hilbert3d(vec[2], half, it, v0, v7, v6, v1, v2, v5, v4, v3));
+                    tmp.push(...hilbert3d(vec[3], half, it, v2, v3, v0, v1, v6, v7, v4, v5));
+                    tmp.push(...hilbert3d(vec[4], half, it, v2, v3, v0, v1, v6, v7, v4, v5));
+                    tmp.push(...hilbert3d(vec[5], half, it, v4, v3, v2, v5, v6, v1, v0, v7));
+                    tmp.push(...hilbert3d(vec[6], half, it, v4, v3, v2, v5, v6, v1, v0, v7));
+                    tmp.push(...hilbert3d(vec[7], half, it, v6, v5, v2, v1, v0, v3, v4, v7));
+                    return tmp;
+                }
+                return vec;
+            }
+
+            const initial_size = Math.pow(2, iterations);
+            const raw_points = hilbert3d([0.0, 0.0, 0.0], initial_size, iterations);
+
+            let min_x = Infinity, min_y = Infinity, min_z = Infinity;
+            raw_points.forEach(p => {
+                if (p[0] < min_x) min_x = p[0];
+                if (p[1] < min_y) min_y = p[1];
+                if (p[2] < min_z) min_z = p[2];
+            });
+
+            const mapped = [];
+            raw_points.forEach(p => {
+                mapped.push(new THREE.Vector3(
+                    Math.round(p[0] - min_x),
+                    Math.round(p[1] - min_y),
+                    Math.round(p[2] - min_z)
+                ));
+            });
+            return mapped;
+        }
+
+        // ==========================================
+        // 2. Three.js 场景初始化
+        // ==========================================
+        const container = document.getElementById('canvas-container');
+        const scene = new THREE.Scene();
+        scene.fog = new THREE.FogExp2(0x0b0c10, 0.02);
+
+        const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 1000);
+        camera.position.set(0, 5, 30);
+
+        const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setPixelRatio(window.devicePixelRatio);
+        container.appendChild(renderer.domElement);
+
+        const controls = new OrbitControls(camera, renderer.domElement);
+        controls.enableDamping = true;
+
+        const ambientLight = new THREE.AmbientLight(0xffffff, 0.6);
+        scene.add(ambientLight);
+        const dirLight = new THREE.DirectionalLight(0xffffff, 1);
+        dirLight.position.set(10, 20, 10);
+        scene.add(dirLight);
+
+        // ==========================================
+        // 3. 构建可视化对象 (曲线、点、SSM盒子)
+        // ==========================================
+        const iterations = 2; // 2次迭代，生成64个点
+        let rawPoints3D = get_1d_to_3d_mapping(iterations);
+        const N = rawPoints3D.length;
+
+        const curveCenter = new THREE.Vector3();
+        rawPoints3D.forEach(p => curveCenter.add(p));
+        curveCenter.divideScalar(N);
+
+        const scale = 1.2;
+        const offset3D = new THREE.Vector3(-10, 4, 0);
+
+        const pos3D = []; // 原始 3D 状态
+        const pos1D = []; // 展平后的 1D 直线状态
+        const posSSM = new THREE.Vector3(12, -4, 0); // SSM 模型位置
+
+        const spacing1D = 0.35;
+
+        for (let i = 0; i < N; i++) {
+            let p3 = rawPoints3D[i].clone().sub(curveCenter).multiplyScalar(scale).add(offset3D);
+            pos3D.push(p3);
+
+            // 确保这是一条完全水平的直线 (y = -4, z = 0)
+            let p1 = new THREE.Vector3(-10 + i * spacing1D, -4, 0);
+            pos1D.push(p1);
+        }
+
+        // 缩小质点半径 (保持0.06)
+        const sphereGeo = new THREE.SphereGeometry(0.06, 16, 16);
+        const spheres = [];
+
+        const linePositions = [];
+        const lineColors = [];
+
+        // 统一指定为科技感的青色
+        const unifiedColor = new THREE.Color(0x00e5ff);
+
+        for (let i = 0; i < N; i++) {
+            const mat = new THREE.MeshPhongMaterial({ color: unifiedColor, emissive: unifiedColor, emissiveIntensity: 0.5 });
+            const sphere = new THREE.Mesh(sphereGeo, mat);
+            sphere.position.copy(pos3D[i]);
+            scene.add(sphere);
+            spheres.push(sphere);
+
+            linePositions.push(pos3D[i].x, pos3D[i].y, pos3D[i].z);
+            lineColors.push(unifiedColor.r, unifiedColor.g, unifiedColor.b);
+        }
+
+        // 加粗线条配置
+        const lineGeo_2 = new LineGeometry();
+        lineGeo_2.setPositions(linePositions);
+        lineGeo_2.setColors(lineColors);
+
+        const lineMat_2 = new LineMaterial({
+            color: 0xffffff,
+            linewidth: 4, // 线条加粗
+            vertexColors: true,
+            transparent: true,
+            opacity: 0.9
+        });
+
+        const line_2 = new Line2(lineGeo_2, lineMat_2);
+        line_2.computeLineDistances();
+        scene.add(line_2);
+
+        // 创建 SSM 模型盒子
+        const boxGeo = new THREE.BoxGeometry(4, 3, 3);
+        const boxMat = new THREE.MeshStandardMaterial({
+            color: 0xffeb3b, transparent: true, opacity: 0.2,
+            wireframe: true, wireframeLinewidth: 2
+        });
+        const boxCoreMat = new THREE.MeshStandardMaterial({ color: 0xffeb3b });
+        const ssmBox = new THREE.Mesh(boxGeo, boxMat);
+        const ssmCore = new THREE.Mesh(new THREE.BoxGeometry(3.8, 2.8, 2.8), boxCoreMat);
+        ssmBox.position.copy(posSSM);
+        ssmCore.position.copy(posSSM);
+        scene.add(ssmBox);
+        scene.add(ssmCore);
+
+        const ssmLabelDiv = document.getElementById('ssm-label');
+
+        // ==========================================
+        // 4. 动画控制逻辑 (解绕一维序列不转弯 + 快速送入SSM)
+        // ==========================================
+        let isAnimating = false;
+        let globalTime = 0;
+        let lastTime = performance.now();
+
+        function easeInOutQuad(t) { return t < 0.5 ? 2 * t * t : -1 + (4 - 2 * t) * t; }
+
+        function updateAnimation(delta) {
+            if (!isAnimating) return;
+            globalTime += delta * 0.5;
+
+            // 调整动画时长：大幅加快送入 SSM 的阶段
+            const phase1Dur = 2; // 3D 到 1D 的飞行时间 (保持不变)
+            const phase2Dur = 0; // 在 1D 等待的时间 (稍微缩短)
+            const phase3Dur = 0.1; // 吸入 SSM 的时间 (大幅缩短，原为 1.0)
+
+            let finishedCount = 0;
+            const updateLinePositions = [];
+
+            for (let i = 0; i < N; i++) {
+                const delay = i * 0.05;
+                const localT = globalTime - delay;
+
+                let currentPos = new THREE.Vector3();
+                let currentScale = 1.0;
+
+                if (localT <= 0) {
+                    currentPos.copy(pos3D[i]);
+                } else if (localT < phase1Dur) {
+                    let alpha = easeInOutQuad(localT / phase1Dur);
+                    currentPos.lerpVectors(pos3D[i], pos1D[i], alpha);
+                } else if (localT < phase1Dur + phase2Dur) {
+                    currentPos.copy(pos1D[i]); // 形成完美直线
+                } else if (localT < phase1Dur + phase2Dur + phase3Dur) {
+                    let t3 = (localT - phase1Dur - phase2Dur) / phase3Dur;
+                    let alpha = easeInOutQuad(t3);
+                    currentPos.lerpVectors(pos1D[i], posSSM, alpha);
+                    currentScale = 1.0 - alpha * 0.8;
+                } else {
+                    currentPos.copy(posSSM);
+                    currentScale = 0;
+                    finishedCount++;
+                }
+
+                spheres[i].position.copy(currentPos);
+                spheres[i].scale.set(currentScale, currentScale, currentScale);
+                updateLinePositions.push(currentPos.x, currentPos.y, currentPos.z);
+            }
+
+            line_2.geometry.setPositions(updateLinePositions);
+
+            // 让盒子产生脉冲呼吸效果，因为速度变快，让脉冲频率也稍微加快一点
+            const pulse = 1.0 + Math.sin(globalTime * 15) * 0.05;
+            ssmBox.scale.set(pulse, pulse, pulse);
+
+            if (finishedCount === N) {
+                isAnimating = false;
+            }
+        }
+
+        // ==========================================
+        // 5. 渲染循环与事件绑定
+        // ==========================================
+        function animate() {
+            requestAnimationFrame(animate);
+            const now = performance.now();
+            const delta = (now - lastTime) / 1000;
+            lastTime = now;
+
+            updateAnimation(delta);
+            controls.update();
+
+            // 重要：LineMaterial 需要更新分辨率才能正确显示粗线条
+            lineMat_2.resolution.set(window.innerWidth, window.innerHeight);
+
+            const vector = posSSM.clone();
+            vector.y += 2.5;
+            vector.project(camera);
+            const x = (vector.x * .5 + .5) * window.innerWidth;
+            const y = (vector.y * -.5 + .5) * window.innerHeight;
+            ssmLabelDiv.style.display = 'block';
+            ssmLabelDiv.style.left = `${x}px`;
+            ssmLabelDiv.style.top = `${y}px`;
+            ssmLabelDiv.style.transform = `translate(-50%, -50%)`;
+
+            renderer.render(scene, camera);
+        }
+
+        animate();
+
+        document.getElementById('playBtn').addEventListener('click', () => {
+            if (globalTime > 0 && !isAnimating) {
+                resetAnimation();
+            }
+            isAnimating = true;
+            lastTime = performance.now();
+        });
+
+        document.getElementById('resetBtn').addEventListener('click', resetAnimation);
+
+        function resetAnimation() {
+            isAnimating = false;
+            globalTime = 0;
+            const resetLinePositions = [];
+            for (let i = 0; i < N; i++) {
+                spheres[i].position.copy(pos3D[i]);
+                spheres[i].scale.set(1, 1, 1);
+                resetLinePositions.push(pos3D[i].x, pos3D[i].y, pos3D[i].z);
+            }
+            line_2.geometry.setPositions(resetLinePositions);
+            ssmBox.scale.set(1, 1, 1);
+        }
+
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+    </script>
+</body>
+</html>
